@@ -59,6 +59,15 @@ TEST_CASE("String, format")
 }
 
 
+TEST_CASE("String, format longer than the format text")
+{
+    SCRATCH();
+
+    string_t s = STRING_C(temp_arena, "%s", "much longer than the two chars of the format");
+    CHECK(s == "much longer than the two chars of the format");
+}
+
+
 TEST_CASE("cstr size test")
 {
 	char name[] = "Juanes";
@@ -67,4 +76,4 @@ TEST_CASE("cstr size test")
 	CHECK_EQ(b, true);
 }
 
-TEST_SUITE_END;
+TEST_SUITE_END();

@@ -3,24 +3,86 @@
 
 TEST_SUITE_BEGIN("Multithreading");
 
-global int aa = 0;
-void TestFunction(int *a, int val)
+TEST_CASE("Move leaves the value behind: the thread changes owner")
 {
-	*a = val;
+	SCRATCH();
+	mythread_t a;
+	u32 value = 0;
+	start_thread(&a, temp_arena, STRING_V(temp_arena, "moved"), [](void *data) { *(u32*)data = 20; }, &value);
+	mythread_t b = Move(a);
+	CHECK(a.handle == 0);
+	CHECK(b.handle != 0);
+	end_thread(&b, true);
+	CHECK_EQ(value, 20);
 }
 
-TEST_CASE("Thread guard")
+struct tests_lock_t
 {
-	int a = 0;
-	int val = 20;
+	critical_section_t section;
+	u32 counter = 0;
+	volatile u32 b_try_result = 2;
+};
+
+#define TESTS_LOCK_ROUNDS 20000
+
+TEST_CASE("scoped_lock_t: only one thread at a time")
+{
+	SCRATCH();
+	tests_lock_t shared;
+	auto Add = [](void *data)
 	{
-		mthread_t thread(&TestFunction, &a, val);
-		thread_guard_t t_guard(Move(thread));
+		tests_lock_t *lock = (tests_lock_t*)data;
+		for(u32 idx = 0; idx < TESTS_LOCK_ROUNDS; ++idx)
+		{
+			scoped_lock_t scoped(&lock->section);
+			lock->counter += 1; // not atomic: it loses some if two threads are inside
+		}
+	};
+
+	mythread_t threads[4];
+	for(u32 idx = 0; idx < 4; ++idx)
+	{
+		start_thread(&threads[idx], temp_arena, STRING_C(temp_arena, "lock%u", idx), Add, &shared);
 	}
-	
-	CHECK_EQ(a, 20);
-	
-	// If no exceptions, then we are okay;
+	for(u32 idx = 0; idx < 4; ++idx)
+	{
+		end_thread(&threads[idx], true);
+	}
+	CHECK_EQ(shared.counter, 4 * TESTS_LOCK_ROUNDS);
+}
+
+TEST_CASE("scoped_lock_t: taken until the end of its scope, or until unlock")
+{
+	SCRATCH();
+	tests_lock_t shared;
+	// From another thread: the one that has the section can always take it again.
+	auto Try = [](void *data)
+	{
+		tests_lock_t *lock = (tests_lock_t*)data;
+		lock->b_try_result = lock->section.try_lock() ? 1 : 0;
+		if(lock->b_try_result)
+		{
+			lock->section.unlock();
+		}
+	};
+
+	mythread_t thread;
+	{
+		scoped_lock_t scoped(&shared.section);
+		CHECK(scoped.bOwnsLock);
+		start_thread(&thread, temp_arena, STRING_V(temp_arena, "try"), Try, &shared);
+		end_thread(&thread, true);
+		CHECK_EQ(shared.b_try_result, 0);
+
+		scoped.unlock();
+		CHECK_FALSE(scoped.bOwnsLock);
+		start_thread(&thread, temp_arena, STRING_V(temp_arena, "try"), Try, &shared);
+		end_thread(&thread, true);
+		CHECK_EQ(shared.b_try_result, 1);
+	} // does not unlock a second time
+	start_thread(&thread, temp_arena, STRING_V(temp_arena, "try"), Try, &shared);
+	end_thread(&thread, true);
+	CHECK_EQ(shared.b_try_result, 1);
 }
 
 TEST_CASE("mythread_t multiple threads")
@@ -80,7 +142,7 @@ TEST_CASE("job_manager executes single job")
 	
     while (IsJobManagerBusy(&manager))
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        thread_sleep(1);
     }
 	
     CHECK_EQ(result == 77, true);
@@ -97,11 +159,12 @@ TEST_CASE("job_manager executes multiple jobs single worker")
     job_manager_t manager;
     manager.init(temp_arena, 1, 64);
 	
-    static std::atomic<int> counter = 0;
+    static volatile u32 counter;
+    counter = 0;
 	
     auto Job = [](void*)
     {
-        counter.fetch_add(1);
+        MY_InterlockedIncrement(&counter);
     };
 	
     const int jobCount = 50;
@@ -113,10 +176,10 @@ TEST_CASE("job_manager executes multiple jobs single worker")
 	
 	while (IsJobManagerBusy(&manager))
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        thread_sleep(1);
     }
 	
-    CHECK_EQ(counter.load(), jobCount);
+    CHECK_EQ(counter, jobCount);
 	
 	JobManagerShutDown(&manager);
 }
@@ -130,11 +193,12 @@ TEST_CASE("job_manager multiple workers stress test")
     job_manager_t manager;
     manager.init(temp_arena, 4, 256);
 	
-    static std::atomic<int> counter = 0;
+    static volatile u32 counter;
+    counter = 0;
 	
     auto Job = [](void *)
     {
-        counter.fetch_add(1);
+        MY_InterlockedIncrement(&counter);
     };
 	
     const int jobCount = 200;
@@ -146,10 +210,10 @@ TEST_CASE("job_manager multiple workers stress test")
 	
     while (IsJobManagerBusy(&manager))
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        thread_sleep(1);
     }
 	
-    CHECK_EQ(counter.load(), jobCount);
+    CHECK_EQ(counter, jobCount);
 	
 	
 	JobManagerShutDown(&manager);
@@ -166,11 +230,12 @@ TEST_CASE("job_manager multiple workers stress test")
     job_manager_t manager;
     manager.init(temp_arena, 4, 256);
 	
-    static std::atomic<int> counter = 0;
+    static volatile u32 counter;
+    counter = 0;
 	
     auto Job = [](void *)
     {
-        counter.fetch_add(1);
+        MY_InterlockedIncrement(&counter);
     };
 	
     const int jobCount = 200;
@@ -182,10 +247,10 @@ TEST_CASE("job_manager multiple workers stress test")
 	
     while (IsJobManagerBusy(&manager))
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        thread_sleep(1);
     }
 	
-    CHECK_EQ(counter.load(), jobCount);
+    CHECK_EQ(counter, jobCount);
 	
 	
 	JobManagerShutDown(&manager);
@@ -200,23 +265,23 @@ TEST_CASE("job_manager capacity plus one")
     const int capacity = 16;
     manager.init(temp_arena, 2, capacity);
 	
-    std::atomic<int> counter{0};
+    volatile u32 counter = 0;
 	
     auto Job = [](void* data)
     {
-        auto* c = (std::atomic<int>*)data;
-        c->fetch_add(1);
+        volatile u32 *c = (volatile u32*)data;
+        MY_InterlockedIncrement(c);
     };
 	
     for (int i = 0; i < capacity + 1; ++i)
-        manager.PushJob(Job, &counter);
+        manager.PushJob(Job, (void*)&counter);
 	
     while (manager.completed_jobs != manager.requested_jobs)
-        std::this_thread::yield();
+        thread_sleep(0);
 	
     JobManagerShutDown(&manager);
 	
-    CHECK_EQ(counter.load(), capacity + 1);
+    CHECK_EQ(counter, capacity + 1);
 }
 
 TEST_CASE("job_manager zero jobs")
@@ -229,7 +294,7 @@ TEST_CASE("job_manager zero jobs")
 	
     // No jobs pushed
 	
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    thread_sleep(10);
 	
     JobManagerShutDown(&manager);
 	
@@ -244,22 +309,22 @@ TEST_CASE("job_manager shutdown while busy")
     job_manager_t manager;
     manager.init(temp_arena, 4, 128);
 	
-    std::atomic<int> counter{0};
+    volatile u32 counter = 0;
 	
     auto Job = [](void* data)
     {
-        auto* c = (std::atomic<int>*)data;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        c->fetch_add(1);
+        volatile u32 *c = (volatile u32*)data;
+        thread_sleep(5);
+        MY_InterlockedIncrement(c);
     };
 	
     for (int i = 0; i < 50; ++i)
-        manager.PushJob(Job, &counter);
+        manager.PushJob(Job, (void*)&counter);
 	
     // Immediately shutdown
     JobManagerShutDown(&manager);
 	
-    CHECK(counter.load() <= 50);
+    CHECK(counter <= 50);
 }
 
-TEST_SUITE_END;
+TEST_SUITE_END();
