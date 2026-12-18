@@ -885,8 +885,8 @@ is_in_bounds(buffer_t _buffer, u64 _at)
 global_f void
 buffer_copy_deep(const buffer_t *_src, buffer_t *_dest)
 {
-	MAYORANA_ASSERT(_dest->size <= _src->size);
-	bytes_copy(_src->data, _dest->data, (u32)_dest->size);
+	MAYORANA_ASSERT(_src->size <= _dest->size);
+	bytes_copy(_dest->data, _src->data, (u32)_src->size);
 }
 
 global buffer_t
@@ -1286,36 +1286,17 @@ string_contains(string_t *_str, const char* b)
 		return false;
 	}
 	
-	for(u32 i = 0; i < _str->size; ++i)
+	// Every place where b still fits.
+	u8 *buffer_as_data = (u8*)_str->buffer.data;
+	for(u32 i = 0; i + c_str_size <= _str->size; ++i)
 	{
-		u8 *buffer_as_data = (u8*)_str->buffer.data;
-		if(buffer_as_data[i] == b[0])
+		if(bytes_compare(buffer_as_data + i, (void*)b, c_str_size))
 		{
-			bool bContains = true;
-			// start comparing potential string
-			for(u32 j = 1; j < c_str_size; ++j)
-			{
-				if(++i >= _str->size)
-				{
-					// _str has ended and the comparison could not end.
-					return false;
-				}
-				
-				if(buffer_as_data[i] != b[j])
-				{
-					bContains = false;
-					break;
-				}
-			}
-			
-			if(bContains)
-			{
-				return true;
-			}			
+			return true;
 		}
 	}
 	
-	return true;
+	return false;
 }
 
 global_f void print_string(struct string_t *string)

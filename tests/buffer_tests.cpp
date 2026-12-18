@@ -65,6 +65,21 @@ TEST_CASE("Buffer Equal, Content")
 	CHECK_EQ(is_in_bounds(buffer_a, sizeof(u32) * index), true);
 }
 
+TEST_CASE("Buffer, deep copy from the source to the destination")
+{
+	SCRATCH();
+	buffer_t source = create_buffer(temp_arena, 4);
+	buffer_t destination = create_buffer(temp_arena, 6); // bigger: the rest stays
+	bytes_set(source.data, 7, 4);
+	bytes_set(destination.data, 1, 6);
+	buffer_copy_deep(&source, &destination);
+	
+	CHECK_EQ(source.data[0], 7);
+	CHECK_EQ(destination.data[0], 7);
+	CHECK_EQ(destination.data[3], 7);
+	CHECK_EQ(destination.data[4], 1);
+}
+
 TEST_CASE("Free Buffer")
 {
 	SCRATCH();

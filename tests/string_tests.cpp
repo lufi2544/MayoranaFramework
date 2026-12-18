@@ -44,7 +44,26 @@ TEST_CASE("String, Deep Copy")
 	buff[0] = 'J';
 	
 	CHECK_NE(s, a);
+	CHECK(s == "Hello"); // the original is not touched
+	CHECK(a == "Jello");
+	CHECK_EQ(a.size, s.size);
 	
+}
+
+
+TEST_CASE("String, contains")
+{
+	SCRATCH();
+	
+	string_t s = STRING_V(temp_arena, "aab crate.png");
+	CHECK(s.contains("aab"));
+	CHECK(s.contains("ab"));  // starts inside a partial match
+	CHECK(s.contains("png")); // at the end
+	CHECK(s.contains("aab crate.png"));
+	CHECK_FALSE(s.contains("crab"));
+	CHECK_FALSE(s.contains("pngs"));
+	CHECK_FALSE(s.contains("aab crate.png "));
+	CHECK_FALSE(s.contains(""));
 }
 
 
