@@ -1,14 +1,6 @@
 TEST_SUITE_BEGIN("Hash Map");
 
 
-global_f u32 
-hash_function_u32(void* k, u32 key_size)
-{
-	u32 *key = (u32*)(k);
-	
-	return *key;
-}
-
 global_f hash_map_t
 create_u32_hash_map(arena_t *arena)
 {	
@@ -534,4 +526,4 @@ TEST_CASE("Hash Map struct overwrite existing key")
 }
 
 
-TEST_SUITE_END;
+TEST_SUITE_END();

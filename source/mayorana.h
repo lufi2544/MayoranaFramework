@@ -12,34 +12,25 @@
 // This framework is written with the prupose of having a centralized API for my personal use and to practice
 // the application of the philosophy that less is more and with the simplicity in mind.
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <assert.h>
+// No standard library: only the operating system. These two are the compiler's own headers, with no runtime code behind.
+#include <stdarg.h>
 
 #ifndef __cplusplus
-
-// C includes
-#include <stdint.h>
 #include <stdbool.h>
-
-#else
-// C++ includes
-#include <cstdint>
-
 #endif // !__cplusplus
 
-typedef uint8_t u8;
-typedef uint16_t u16;
-typedef uint32_t u32;
-typedef uint64_t u64;
-typedef uintptr_t ptr_t;
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+typedef unsigned long long u64;
+typedef u64 ptr_t; // only 64 bit platforms
 
-typedef int8_t s8;
-typedef int16_t s16;
-typedef int32_t s32;
-typedef int64_t s64;
+typedef signed char s8;
+typedef short s16;
+typedef int s32;
+typedef long long s64;
 
-typedef int32_t b32;
+typedef s32 b32;
 typedef void* word_t;
 
 
@@ -78,10 +69,414 @@ typedef double f64;
 #ifdef __linux__
 #include <sys/mman.h>
 #include <unistd.h>
-#include <cstring>
-#include <cstdarg>
 #define _LINUX
 #endif // __linux__
+
+#if defined(_APPLE) || defined(_LINUX)
+#include <fcntl.h> // open
+#endif // _APPLE || _LINUX
+
+/////////////////////////////////
+//// PART: CONSOLE, FORMAT, ASSERT
+/////////////////////////////////
+
+// No C/C++ standard library in here: only calls to the operating system. <stdarg.h> (va_list) is the compiler's own, with
+// no runtime code behind it.
+
+/** Text to stdout. One call is one write: the texts of two threads do not mix. */
+global_f void
+console_write(char *_text, u32 _length)
+{
+#ifdef _WINDOWS
+	HANDLE console = GetStdHandle(STD_OUTPUT_HANDLE);
+	if(console && (console != INVALID_HANDLE_VALUE))
+	{
+		DWORD written = 0;
+		WriteFile(console, _text, _length, &written, 0);
+	}
+#else
+	ssize_t written = write(STDOUT_FILENO, _text, _length);
+	(void)written;
+#endif // _WINDOWS
+}
+
+struct text_format_t
+{
+	char *dest;
+	u32 capacity; // without the 0
+	u32 length;
+};
+
+struct text_format_spec_t
+{
+	b32 b_left;
+	b32 b_zeros;
+	u32 width;
+	s32 precision; // -1 = not given
+	u32 size;      // 0 = int, 1 = l, 2 = ll or z
+};
+
+internal_f void
+text_format_put_char(text_format_t *_out, char _c)
+{
+	if(_out->length < _out->capacity)
+	{
+		_out->dest[_out->length++] = _c;
+	}
+}
+
+internal_f void
+text_format_put_repeated(text_format_t *_out, char _c, u32 _count)
+{
+	for(u32 idx = 0; idx < _count; ++idx)
+	{
+		text_format_put_char(_out, _c);
+	}
+}
+
+/** The text in its width. Zeros go between the sign and the digits. */
+internal_f void
+text_format_put(text_format_t *_out, text_format_spec_t *_spec, char *_text, u32 _length, b32 _b_number)
+{
+	u32 padding = (_spec->width > _length) ? (_spec->width - _length) : 0;
+	b32 b_zeros = _spec->b_zeros && _b_number && !_spec->b_left;
+	u32 at = 0;
+	if(!_spec->b_left && !b_zeros)
+	{
+		text_format_put_repeated(_out, ' ', padding);
+	}
+	if(b_zeros)
+	{
+		if((_length > 0) && (_text[0] == '-'))
+		{
+			text_format_put_char(_out, _text[at++]);
+		}
+		text_format_put_repeated(_out, '0', padding);
+	}
+	for(; at < _length; ++at)
+	{
+		text_format_put_char(_out, _text[at]);
+	}
+	if(_spec->b_left)
+	{
+		text_format_put_repeated(_out, ' ', padding);
+	}
+}
+
+/** Returns the chars written. dest: at least 20 (2^64 in base 10). */
+internal_f u32
+text_format_u64(char *_dest, u64 _value, u32 _base, b32 _b_upper)
+{
+	char reversed[20];
+	u32 length = 0;
+	do
+	{
+		u32 digit = (u32)(_value % _base);
+		char letter = _b_upper ? 'A' : 'a';
+		reversed[length++] = (digit < 10) ? (char)('0' + digit) : (char)(letter + (digit - 10));
+		_value /= _base;
+	} while(_value > 0);
+	for(u32 idx = 0; idx < length; ++idx)
+	{
+		_dest[idx] = reversed[length - 1 - idx];
+	}
+	return length;
+}
+
+#define TEXT_FORMAT_MAX_DECIMALS 9
+#define TEXT_FORMAT_F64_MAX_CHARS 352 // sign + the 309 digits of the biggest f64 + point + decimals
+
+/** With exactly this many decimals. dest: TEXT_FORMAT_F64_MAX_CHARS. */
+internal_f u32
+text_format_f64(char *_dest, f64 _value, u32 _decimals)
+{
+	u32 length = 0;
+	if(_value != _value)
+	{
+		_dest[0] = 'n';
+		_dest[1] = 'a';
+		_dest[2] = 'n';
+		return 3;
+	}
+	f64 magnitude = _value;
+	if(_value < 0.0)
+	{
+		_dest[length++] = '-';
+		magnitude = -_value;
+	}
+	if(magnitude > 1.7976931348623157e308)
+	{
+		_dest[length++] = 'i';
+		_dest[length++] = 'n';
+		_dest[length++] = 'f';
+		return length;
+	}
+
+	if(_decimals > TEXT_FORMAT_MAX_DECIMALS)
+	{
+		_decimals = TEXT_FORMAT_MAX_DECIMALS;
+	}
+	u64 power = 1;
+	for(u32 idx = 0; idx < _decimals; ++idx)
+	{
+		power *= 10;
+	}
+
+	// Past what a u64 holds: its first digits and zeros (a f64 only has about 16 that mean something).
+	u32 zeros = 0;
+	while(magnitude >= 1e18)
+	{
+		magnitude /= 10.0;
+		++zeros;
+	}
+	u64 whole = (u64)magnitude;
+	u64 fraction = 0;
+	if(zeros == 0)
+	{
+		fraction = (u64)((magnitude - (f64)whole) * (f64)power + 0.5);
+		if(fraction >= power) // 0.9996 with 3 _decimals: 1.000
+		{
+			fraction -= power;
+			++whole;
+		}
+	}
+
+	length += text_format_u64(&_dest[length], whole, 10, false);
+	for(u32 idx = 0; idx < zeros; ++idx)
+	{
+		_dest[length++] = '0';
+	}
+	if(_decimals > 0)
+	{
+		_dest[length++] = '.';
+		char digits[20];
+		u32 digits_length = text_format_u64(digits, fraction, 10, false);
+		for(u32 idx = digits_length; idx < _decimals; ++idx)
+		{
+			_dest[length++] = '0';
+		}
+		for(u32 idx = 0; idx < digits_length; ++idx)
+		{
+			_dest[length++] = digits[idx];
+		}
+	}
+	return length;
+}
+
+/** printf's format into dest, always 0 terminated and cut if it does not fit. Returns the chars written (without the 0).
+ * Knows %s %.*s %ls (ASCII) %c %d %i %u %x %X %f %% with width, '0', '-', precision and the sizes l, ll and z. A spec it
+ * does not know is written as it is, with all that follows: its argument cannot be skipped without knowing its size. */
+global_f u32
+text_format_args(char *_dest, u32 _capacity, char *_format, va_list _args)
+{
+	if(_capacity == 0)
+	{
+		return 0;
+	}
+	// A copy: on Linux a va_list parameter is a pointer in disguise.
+	va_list args;
+	va_copy(args, _args);
+	text_format_t out = { _dest, _capacity - 1, 0 };
+
+	char *at = _format;
+	while(*at)
+	{
+		if(*at != '%')
+		{
+			text_format_put_char(&out, *at++);
+			continue;
+		}
+
+		// Flags, width, precision, size.
+		char *start = at++;
+		text_format_spec_t spec = { false, false, 0, -1, 0 };
+		while((*at == '-') || (*at == '0'))
+		{
+			if(*at == '-')
+			{
+				spec.b_left = true;
+			}
+			else
+			{
+				spec.b_zeros = true;
+			}
+			++at;
+		}
+		while((*at >= '0') && (*at <= '9'))
+		{
+			spec.width = spec.width * 10 + (u32)(*at++ - '0');
+		}
+		if(*at == '.')
+		{
+			++at;
+			spec.precision = 0;
+			if(*at == '*')
+			{
+				spec.precision = va_arg(args, int);
+				++at;
+			}
+			while((*at >= '0') && (*at <= '9'))
+			{
+				spec.precision = spec.precision * 10 + (*at++ - '0');
+			}
+		}
+		if(*at == 'z')
+		{
+			spec.size = 2;
+			++at;
+		}
+		while(*at == 'l')
+		{
+			++spec.size;
+			++at;
+		}
+
+		char type = *at;
+		if(type)
+		{
+			++at;
+		}
+
+		char number[TEXT_FORMAT_F64_MAX_CHARS];
+		u32 length = 0;
+		if(type == '%')
+		{
+			text_format_put_char(&out, '%');
+		}
+		else if(type == 'c')
+		{
+			number[0] = (char)va_arg(args, int);
+			text_format_put(&out, &spec, number, 1, false);
+		}
+		else if((type == 's') && (spec.size == 0))
+		{
+			char *text = va_arg(args, char*);
+			if(!text)
+			{
+				text = (char*)"(null)";
+			}
+			// Up to the precision without looking for the 0: %.*s texts may not have one.
+			while(((spec.precision < 0) || (length < (u32)spec.precision)) && text[length])
+			{
+				++length;
+			}
+			text_format_put(&out, &spec, text, length, false);
+		}
+		else if((type == 's') && (spec.size == 1))
+		{
+			wchar_t *text = va_arg(args, wchar_t*);
+			while(text && *text)
+			{
+				text_format_put_char(&out, ((u32)*text < 128) ? (char)*text : '?');
+				++text;
+			}
+		}
+		else if((type == 'd') || (type == 'i'))
+		{
+			s64 value = 0;
+			if(spec.size >= 2)
+			{
+				value = va_arg(args, long long);
+			}
+			else if(spec.size == 1)
+			{
+				value = va_arg(args, long);
+			}
+			else
+			{
+				value = va_arg(args, int);
+			}
+			u64 magnitude = (u64)value;
+			if(value < 0)
+			{
+				number[length++] = '-';
+				magnitude = 0 - magnitude; // right for the smallest s64 too, which has no positive
+			}
+			length += text_format_u64(&number[length], magnitude, 10, false);
+			text_format_put(&out, &spec, number, length, true);
+		}
+		else if((type == 'u') || (type == 'x') || (type == 'X'))
+		{
+			u64 value = 0;
+			if(spec.size >= 2)
+			{
+				value = va_arg(args, unsigned long long);
+			}
+			else if(spec.size == 1)
+			{
+				value = va_arg(args, unsigned long);
+			}
+			else
+			{
+				value = va_arg(args, unsigned int);
+			}
+			length = text_format_u64(number, value, (type == 'u') ? 10 : 16, type == 'X');
+			text_format_put(&out, &spec, number, length, true);
+		}
+		else if((type == 'f') && (spec.size == 0))
+		{
+			length = text_format_f64(number, va_arg(args, double), (spec.precision < 0) ? 6 : (u32)spec.precision);
+			text_format_put(&out, &spec, number, length, true);
+		}
+		else
+		{
+			while(*start)
+			{
+				text_format_put_char(&out, *start++);
+			}
+			break;
+		}
+	}
+	va_end(args);
+	_dest[out.length] = 0;
+	return out.length;
+}
+
+global_f u32
+text_format(char *_dest, u32 _capacity, char *_format, ...)
+{
+	va_list args;
+	va_start(args, _format);
+	u32 length = text_format_args(_dest, _capacity, _format, args);
+	va_end(args);
+	return length;
+}
+
+#define CONSOLE_PRINT_MAX 2048 // chars of one console_print, longer ones are cut
+
+/** printf: text_format's format to stdout. */
+global_f void
+console_print(char *_format, ...)
+{
+	char text[CONSOLE_PRINT_MAX];
+	va_list args;
+	va_start(args, _format);
+	u32 length = text_format_args(text, sizeof(text), _format, args);
+	va_end(args);
+	console_write(text, length);
+}
+
+/** Says what failed and stops there: in the debugger if there is one, otherwise the program ends. */
+internal_f void
+assert_failed(char *_condition, char *_file, u32 _line)
+{
+	console_print((char*)"%s(%u): assert failed: %s\n", _file, _line, _condition);
+#ifdef _MSC_VER
+	__debugbreak();
+#else
+	__builtin_trap();
+#endif // _MSC_VER
+}
+
+#define MAYORANA_ASSERT(condition)                                                  \
+	do                                                                              \
+	{                                                                               \
+		if(!(condition))                                                            \
+		{                                                                           \
+			assert_failed((char*)#condition, (char*)__FILE__, (u32)__LINE__);       \
+		}                                                                           \
+	} while(0)
+
 
 #define Byte(v) v
 #define Kilobyte(v) 1024 * Byte(v)
@@ -126,7 +521,7 @@ global memory_t g_memory;
 #ifdef MAYORANA_DISABLE_LOGS
 #define MAYORANA_LOG(format, ...)
 #else 
-#define MAYORANA_LOG(format, ...) printf("Mayorana Log:" format "\n", ##__VA_ARGS__)
+#define MAYORANA_LOG(format, ...) console_print((char*)"Mayorana Log:" format "\n", ##__VA_ARGS__)
 #endif // MAYORANA_DISABLE_LOGS
 
 //////
@@ -303,9 +698,9 @@ _push_size(arena_t *_arena, u64 _size)
 {
     if(_arena->used + _size > _arena->size)
     {
-        fprintf(stderr, "Arena with size %llu trying to allocate %llu. Not enough space. \n", _arena->size, _size);
-        
-        assert(false);
+        console_print((char*)"Arena with size %llu trying to allocate %llu. Not enough space. \n", _arena->size, _size);
+
+        MAYORANA_ASSERT(false);
     }
     
     u8* data = _arena->data + _arena->used;
@@ -490,8 +885,8 @@ is_in_bounds(buffer_t _buffer, u64 _at)
 global_f void
 buffer_copy_deep(const buffer_t *_src, buffer_t *_dest)
 {
-	assert(_dest->size <= _src->size);
-	memcpy(_src->data, _dest->data, _dest->size);
+	MAYORANA_ASSERT(_dest->size <= _src->size);
+	bytes_copy(_src->data, _dest->data, (u32)_dest->size);
 }
 
 global buffer_t
@@ -685,14 +1080,14 @@ struct string_t
     // Char access
     inline u8& operator[](u32 index) 
 	{
-        assert(index < size);
+        MAYORANA_ASSERT(index < size);
 		u8 *buffer_as_data = (u8*)buffer.data;
         return buffer_as_data[index];
     }
 	
     inline const u8& operator[](u32 index) const 
 	{
-        assert(index < size);
+        MAYORANA_ASSERT(index < size);
 		u8 *buffer_as_data = (u8*)buffer.data;
         return buffer_as_data[index];
     }
@@ -790,7 +1185,7 @@ make_string(arena_t *_arena, u32 _size, const char* _content)
 	u8 *data_as_u8 = (u8*)buffer_str.data;
 	
 	// Reset the memory to 0 since we are using arena allocator, we can run into garbage from previous written bytes.
-	memset(data_as_u8, 0, string_buffer_size);
+	bytes_set(data_as_u8, 0, string_buffer_size);
 	data_as_u8[string_buffer_size - 1] = '\0';
 	
 	
@@ -799,7 +1194,7 @@ make_string(arena_t *_arena, u32 _size, const char* _content)
 	
 	if(content_size > 0)
 	{
-		assert(content_size + 1 <= buffer_str.size);
+		MAYORANA_ASSERT(content_size + 1 <= buffer_str.size);
 		for(u32 i = 0; i < content_size; ++i)
 		{
 			u8 *buffer_as_data = (u8*)buffer_str.data;
@@ -812,16 +1207,17 @@ make_string(arena_t *_arena, u32 _size, const char* _content)
 	return result;
 }
 
+#define STRING_FORMAT_MAX 1024 // chars of a STRING_C, longer ones are cut
+
 global string_t
 make_string_from_c_char(arena_t *_arena, const char* _format, ...)
 {
-    int format_size = cstr_size(_format);
-	char* c_str = (char*)_push_size(_arena, (format_size + 1) * sizeof(char));		
+	char text[STRING_FORMAT_MAX];
 	va_list args;
 	va_start(args, _format);
-	int chars_written = vsnprintf(c_str, format_size +1, _format, args);
-	va_end(args);		
-	return STRING_V(_arena, c_str);
+	text_format_args(text, sizeof(text), (char*)_format, args);
+	va_end(args);
+	return STRING_V(_arena, text);
 }
 
 global void
@@ -833,7 +1229,7 @@ string_push_char(string_t *_str, u8 character)
 	}
 	
 	// if hit, then request more memory for this string buffer upon creation.
-	assert((_str->size + 1) < (_str->buffer.size));
+	MAYORANA_ASSERT((_str->size + 1) < (_str->buffer.size));
 	
 	u8 *buffer_as_data = (u8*)_str->buffer.data;
 	
@@ -925,7 +1321,7 @@ string_contains(string_t *_str, const char* b)
 global_f void print_string(struct string_t *string)
 {
 	u8 *buffer_as_data = (u8*)string->buffer.data;
-	printf("%s \n", buffer_as_data);
+	console_print((char*)"%s \n", buffer_as_data);
 }
 
 
@@ -983,11 +1379,11 @@ LIST_FOREACH(type, value, list) \
 { \
 if(it->next_sibling == 0)\
 {\
-printf(format "\n", ##__VA_ARGS__);\
+console_print((char*)format "\n", ##__VA_ARGS__);\
 }\
 else\
 {\
-printf(format", ", ##__VA_ARGS__);   \
+console_print((char*)format", ", ##__VA_ARGS__);   \
 }\
 }\
 
@@ -1333,10 +1729,10 @@ hash_map_find_internal(hash_map_t *_map, void *_key, u32 _key_size, u32 *out_buc
 {
 	void* result = 0;
 	u32 hashed_id = (*(_map->hash_function))(_key, _key_size);
-	assert(_map->size != 0);	
+	MAYORANA_ASSERT(_map->size != 0);	
 	
 	u32 bucket_idx = hashed_id % _map->size;
-	assert(bucket_idx < _map->size);
+	MAYORANA_ASSERT(bucket_idx < _map->size);
 	
 	u32 data_size = _map->data_size;
 	hash_bucket_t *bucket = &_map->buckets[bucket_idx];
@@ -1438,10 +1834,10 @@ hash_map_add(hash_map_t *_map, void* _key, u32 _key_size, void* _new_data)
 	}		
 	
 	u32 hashed_id = (*(_map->hash_function))(_key, _key_size);
-	assert(_map->size != 0);	
+	MAYORANA_ASSERT(_map->size != 0);	
 	
 	u32 bucket_idx = hashed_id % _map->size;
-	assert(bucket_idx < _map->size);
+	MAYORANA_ASSERT(bucket_idx < _map->size);
 	
 	u32 data_size = _map->data_size;
 	hash_bucket_t *bucket = &_map->buckets[bucket_idx];
@@ -1679,34 +2075,36 @@ hash_function_u32(void* key, u32 key_size)
 #if defined(_WINDOWS) || defined(_LINUX)
 
 #ifdef _WINDOWS
-#include <thread>
-#include <mutex>
-#include <shared_mutex>
-#ifdef _WIN32
 #include <processthreadsapi.h>
-#endif // _WIN32
 #endif // _WINDOWS
 
 #ifdef _LINUX
 #include <pthread.h>
 #endif // _LINUX
 
-#include <utility>
-
 // Converts an LValue Ref to an RValue Ref.
 template<typename T>
-std::remove_reference_t<T>&& Move(T& val)
+T&& Move(T& val)
 {
-	return std::move(val);
+	return static_cast<T&&>(val);
 }
 
 /////////////////////////
 //// PART: Multi-Threading
 /////////////////////////
 
-#include <functional>
-
 typedef void (*thread_function_t)(void*);
+
+/** The calling thread sleeps at least this long. */
+global_f void
+thread_sleep(u32 _milliseconds)
+{
+#ifdef _WINDOWS
+	Sleep(_milliseconds);
+#elif defined(_LINUX)
+	usleep(_milliseconds * 1000);
+#endif
+}
 
 struct thread_args
 {
@@ -1854,43 +2252,7 @@ end_thread(mythread_t *thread, bool b_should_join)
 #endif
 }
 
-#ifdef _WINDOWS
-typedef std::thread mthread_t;
-
-#define THREAD(name, ...) mthread_t name(__VA_ARGS__)
-
-// NOTE: PART Multi-Threading
-class thread_guard_t
-{
-    public:
-	thread_guard_t(mthread_t&& _r_thread)
-	{
-		this_thread = Move(_r_thread);
-	}
-	
-	// copy const
-	thread_guard_t (thread_guard_t const&) = delete;
-	
-	// operator =
-	thread_guard_t operator=(thread_guard_t const&) = delete;
-	
-	~thread_guard_t()
-	{
-		if (this_thread.joinable())
-		{
-			this_thread.join();
-		}
-	}
-	
-    private:
-	mthread_t this_thread;
-};
-
 /////// MUTUAL EXCLUSIVE OBJECT ///////////
-
-typedef std::mutex mutex_t;
-#endif // _WINDOWS
-
 
 /**
  * Custom Critical Section Wrapper wrapper, lock_guard like.
@@ -1962,29 +2324,38 @@ class critical_section_t
 
 
 // Lock wrapper for critical sections to sync the access to shared data among different threads.
+// Waits for the section and owns it until the end of the scope (or until unlock).
 class scoped_lock_t
 {
     public:
 	scoped_lock_t(critical_section_t *_section)
 	{
 		this_section = _section;
-		bOwnsLock = this_section->try_lock();
-	}			
-	
+		this_section->lock();
+		bOwnsLock = true;
+	}
+
+	scoped_lock_t(scoped_lock_t const&) = delete;
+	scoped_lock_t& operator =(scoped_lock_t const&) = delete;
+
 	~scoped_lock_t()
 	{
 		unlock();
 	}
-	
+
 	void unlock()
 	{
-		this_section->unlock();
+		if(bOwnsLock)
+		{
+			bOwnsLock = false;
+			this_section->unlock();
+		}
 	}
-	
+
 	public:
-	
+
 	bool bOwnsLock = false;
-	
+
 	private:
 	critical_section_t *this_section;
 };
@@ -2033,9 +2404,6 @@ MY_InterlockedCompareExchange(volatile u32* dest, u32 exchange, u32 comparand)
  * 1 - workers are sleeping and then we wake them up
  * 2 - workers are spinning around and when a job is detected, they take the tasks.
 */
-
-#include <vector>
-#include <functional>
 
 volatile bool bJobsActive = true;
 
@@ -2090,7 +2458,7 @@ class job_manager_t
 		{
 			while(tail - head >= max_jobs)
 			{				
-				//std::this_thread::yield();
+				thread_sleep(0); // full: let the workers run
 			}
 			
 			current_tail = tail;
@@ -2111,7 +2479,7 @@ class job_manager_t
 
 	void CompleteJob(job_node_t *_job)
 	{
-		//printf("worker %i has finished the job \n", _job->id);
+		//console_print((char*)"worker %i has finished the job \n", _job->id);
 		MY_InterlockedIncrement(&completed_jobs);
 	}
 	
@@ -2173,11 +2541,7 @@ JobLoop(void *data)
 		// TODO: what if we wrapp around u32
 		if (current_head >= current_tail)
 		{
-#ifdef _WINDOWS
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-#elif defined(_LINUX)
-			usleep(1000);
-#endif
+			thread_sleep(1);
 			continue;
 		}
 
@@ -2203,30 +2567,110 @@ JobLoop(void *data)
 
 
 // PART: FILE I/O
-#include <stdio.h>
+/** The whole file in the arena. False if it can not be opened or read, or does not fit: then the arena is as it was. */
+internal_f bool
+read_file_bytes(arena_t *_arena, char *_file_name, u64 _extra_bytes, buffer_t *_out)
+{
+	u64 used_before = _arena->used;
+	u64 size = 0;
+	u64 total = 0;
+	bool b_result = false;
 
+#ifdef _WINDOWS
+	HANDLE file = CreateFileA(_file_name, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+	if(file == INVALID_HANDLE_VALUE)
+	{
+		return false;
+	}
 
-global_f buffer_t 
+	LARGE_INTEGER file_size = {};
+	if(GetFileSizeEx(file, &file_size))
+	{
+		size = (u64)file_size.QuadPart;
+		b_result = true;
+	}
+#else
+	int file = open(_file_name, O_RDONLY);
+	if(file < 0)
+	{
+		return false;
+	}
+
+	s64 end = (s64)lseek(file, 0, SEEK_END);
+	if((end >= 0) && (lseek(file, 0, SEEK_SET) == 0))
+	{
+		size = (u64)end;
+		b_result = true;
+	}
+#endif // _WINDOWS
+
+	if(b_result && (size + _extra_bytes > _arena->size - _arena->used))
+	{
+		b_result = false;
+	}
+
+	if(b_result)
+	{
+		_out->size = size;
+		_out->data = (u8*)push_size(_arena, size + _extra_bytes);
+
+		// A read can give less than what was asked, so until the end.
+		while(b_result && (total < size))
+		{
+			u64 left = size - total;
+			u32 chunk = (left > Megabyte(64)) ? Megabyte(64) : (u32)left;
+#ifdef _WINDOWS
+			DWORD got = 0;
+			b_result = ReadFile(file, _out->data + total, chunk, &got, 0) && (got > 0);
+#else
+			s64 got = (s64)read(file, _out->data + total, chunk);
+			b_result = (got > 0);
+#endif // _WINDOWS
+			if(b_result)
+			{
+				total += (u64)got;
+			}
+		}
+	}
+
+#ifdef _WINDOWS
+	CloseHandle(file);
+#else
+	close(file);
+#endif // _WINDOWS
+
+	if(!b_result)
+	{
+		_arena->used = used_before;
+		_out->data = 0;
+		_out->size = 0;
+	}
+	return b_result;
+}
+
+/** A text file and a 0 after it (size counts the 0), with the line ends as \n. If it can not be read: no data, size 0. */
+global_f buffer_t
 read_file_and_add_null_at_end(arena_t *_arena, char *_file_name)
 {
-	buffer_t result;
-	FILE *file = fopen(_file_name, "r");
-	if(file)
+	buffer_t result = {0, 0};
+	if(!read_file_bytes(_arena, _file_name, 1, &result))
 	{
-		fseek(file, 0, SEEK_END);
-		size_t file_size = ftell(file);
-		fseek(file, 0, SEEK_SET);
-		
-		u64 buffer_size = file_size + 1;							
-		result.size = buffer_size;
-		result.data = (u8*)push_size(_arena, buffer_size);		
-		fread(result.data, file_size, 1, file);
-		fclose(file);
-		
-		u8* data_as_u8 = (u8*)result.data;
-		data_as_u8[file_size] = 0;		
+		return result;
 	}
-	
+
+	// Windows line ends, \r\n, to \n.
+	u64 length = 0;
+	for(u64 idx = 0; idx < result.size; ++idx)
+	{
+		if((result.data[idx] == '\r') && (idx + 1 < result.size) && (result.data[idx + 1] == '\n'))
+		{
+			continue;
+		}
+		result.data[length++] = result.data[idx];
+	}
+	result.data[length] = 0;
+	result.size = length + 1;
+
 	return result;
 }
 
@@ -2239,25 +2683,25 @@ read_file_and_add_null_at_end(arena_t *_arena, char *_file_name)
 void printer_u8(char* name, void* data)
 {
     u8* value = (u8*)data;
-    printf("%s: %u\n", name, *value);
+    console_print((char*)"%s: %u\n", name, *value);
 }
 
 void printer_u16(char* name, void* data)
 {
     u16* value = (u16*)data;
-    printf("%s: %u\n", name, *value);
+    console_print((char*)"%s: %u\n", name, *value);
 }
 
 void printer_u32(char* name, void* data)
 {
     u32* value = (u32*)data;
-    printf("%s: %u\n", name, *value);
+    console_print((char*)"%s: %u\n", name, *value);
 }
 
 void printer_u64(char* name, void* data)
 {
     u64* value = (u64*)data;
-    printf("%s: %llu\n", name, *value);
+    console_print((char*)"%s: %llu\n", name, *value);
 }
 
 
@@ -2266,25 +2710,25 @@ void printer_u64(char* name, void* data)
 void printer_s8(char* name, void* data)
 {
     s8* value = (s8*)data;
-    printf("%s: %d\n", name, *value);
+    console_print((char*)"%s: %d\n", name, *value);
 }
 
 void printer_s16(char* name, void* data)
 {
     s16* value = (s16*)data;
-    printf("%s: %d\n", name, *value);
+    console_print((char*)"%s: %d\n", name, *value);
 }
 
 void printer_s32(char* name, void* data)
 {
     s32* value = (s32*)data;
-    printf("%s: %d\n", name, *value);
+    console_print((char*)"%s: %d\n", name, *value);
 }
 
 void printer_s64(char* name, void* data)
 {
     s64* value = (s64*)data;
-    printf("%s: %lld\n", name, *value);
+    console_print((char*)"%s: %lld\n", name, *value);
 }
 
 
@@ -2293,13 +2737,13 @@ void printer_s64(char* name, void* data)
 void printer_f32(char* name, void* data)
 {
     f32* value = (f32*)data;
-    printf("%s: %f\n", name, *value);
+    console_print((char*)"%s: %f\n", name, *value);
 }
 
 void printer_f64(char* name, void* data)
 {
     f64* value = (f64*)data;
-    printf("%s: %f\n", name, *value);
+    console_print((char*)"%s: %f\n", name, *value);
 }
 
 
@@ -2308,17 +2752,17 @@ void printer_f64(char* name, void* data)
 void printer_bool(char* name, void* data)
 {
     bool* value = (bool*)data;
-    printf("%s: %s\n", name, *value ? "true" : "false");
+    console_print((char*)"%s: %s\n", name, *value ? "true" : "false");
 }
 
 void printer_string_t(char* name, void* data)
 {
     string_t* value = (string_t*)data;
-    printf("%s: %s\n", name, *(*value));
+    console_print((char*)"%s: %s\n", name, *(*value));
 }
 
 void printer_buffer_t(char* name, void* data)
 {
     buffer_t* value = (buffer_t*)data;
-    printf("%s: size=%llu\n", name, value->size);
+    console_print((char*)"%s: size=%llu\n", name, value->size);
 }
