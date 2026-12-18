@@ -1739,7 +1739,7 @@ hash_map_find_internal(hash_map_t *_map, void *_key, u32 _key_size, u32 *out_buc
 			// have been probed when added.
 			
 			u32 idx = bucket_idx + 1;
-			u32 idx_to_check = idx;
+			u32 idx_to_check = idx % _map->size; // after the last bucket comes the first
 			while(idx_to_check != bucket_idx)
 			{									
 				hash_bucket_t *bucket_it = &_map->buckets[idx_to_check];

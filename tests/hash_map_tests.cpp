@@ -328,6 +328,42 @@ TEST_CASE("Full table insert fails and probing wraps correctly")
 	
 }
 
+TEST_CASE("A key whose bucket is the last one and is taken wraps to the first, and is found there")
+{
+	SCRATCH();
+	auto hash_same = [](void* _key, u32 _key_size) -> u32
+	{
+		return *(u32*)_key;
+	};
+	hash_map_t map = hash_map_create(temp_arena, 10, sizeof(u32), sizeof(u32), (hash_function_signature)hash_same);
+
+	// All of them want bucket 9: they end up in 9, 0 and 1.
+	u32 keys[] = { 9, 19, 29 };
+	for(u32 idx = 0; idx < 3; ++idx)
+	{
+		u32 data = keys[idx] * 10;
+		CHECK_EQ((hash_map_add(&map, &keys[idx], sizeof(u32), &data) != 0), true);
+	}
+	for(u32 idx = 0; idx < 3; ++idx)
+	{
+		u32 bucket_idx = 99;
+		u32* found = (u32*)hash_map_find_v(&map, &keys[idx], sizeof(u32), &bucket_idx);
+		REQUIRE((found != 0));
+		CHECK_EQ(*found, keys[idx] * 10);
+		CHECK_EQ(bucket_idx, (9 + idx) % 10);
+	}
+
+	// Adding one again replaces it, it does not take another bucket.
+	u32 new_data = 7;
+	hash_map_add(&map, &keys[1], sizeof(u32), &new_data);
+	u32 occupied = 0;
+	for(u32 idx = 0; idx < map.size; ++idx)
+	{
+		occupied += (map.buckets[idx].state == node_state_occupied) ? 1 : 0;
+	}
+	CHECK_EQ(occupied, 3);
+}
+
 struct mock_data
 {		
 	u32 id;
