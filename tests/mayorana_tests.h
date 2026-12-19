@@ -5,8 +5,6 @@
 #include "buffer_tests.cpp"
 #include "string_tests.cpp"
 
-#ifndef _APPLE
 #include "thread_tests.cpp"
-#endif 
 #include "hash_map_tests.cpp"
 #include "file_tests.cpp"

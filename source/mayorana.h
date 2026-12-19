@@ -543,11 +543,12 @@ mayorana_memory_init()
 {
 	
 	MAYORANA_LOG("--- MEMORY ---");
-#ifdef _APPLE    
-    g_memory.transient.data = (u8*)mmap(0, MAYORANA_MEMORY_TRANSIENT_SIZE, PROT_READ | PROT_WRITE ,MAP_ANON | MAP_PRIVATE, -1, 0);   
-    g_memory.permanent.data = (u8*)mmap(0, MAYORANA_MEMORY_PERMANENT_SIZE, PROT_READ | PROT_WRITE ,MAP_ANON | MAP_PRIVATE, -1, 0);    
-	
-	MAYORANA_LOG("-- Memory Init MacOS--");
+#ifdef _APPLE
+	g_memory.transient.data = (u8*)mmap(0, MAYORANA_MEMORY_TRANSIENT_SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	g_memory.permanent.data = (u8*)mmap(0, MAYORANA_MEMORY_PERMANENT_SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+	g_memory.threads.data   = (u8*)mmap(0, MAYORANA_MEMORY_THREAD_ARENA_SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+
+	MAYORANA_LOG("-- Memory Init MacOS --");
 #endif // _APPLE
 	
 #ifdef _WINDOWS
@@ -2053,15 +2054,15 @@ hash_function_u32(void* key, u32 key_size)
 // MAYORANA C++ API
 #ifdef __cplusplus
 
-#if defined(_WINDOWS) || defined(_LINUX)
+#if defined(_WINDOWS) || defined(_LINUX) || defined(_APPLE)
 
 #ifdef _WINDOWS
 #include <processthreadsapi.h>
 #endif // _WINDOWS
 
-#ifdef _LINUX
+#if defined(_LINUX) || defined(_APPLE)
 #include <pthread.h>
-#endif // _LINUX
+#endif // _LINUX || _APPLE
 
 // Converts an LValue Ref to an RValue Ref.
 template<typename T>
@@ -2082,7 +2083,7 @@ thread_sleep(u32 _milliseconds)
 {
 #ifdef _WINDOWS
 	Sleep(_milliseconds);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	usleep(_milliseconds * 1000);
 #endif
 }
@@ -2096,7 +2097,7 @@ struct thread_args
 
 #ifdef _WINDOWS
 DWORD thread_main(LPVOID _data)
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 void* thread_main(void* _data)
 #endif
 {
@@ -2108,13 +2109,26 @@ void* thread_main(void* _data)
 		int count = MultiByteToWideChar(CP_UTF8, 0, STRING_CONTENT(args->thread_name), -1, buffer, 256);
 		HRESULT hr = SetThreadDescription(GetCurrentThread(), buffer);
 #endif // _WINDOWS
+#ifdef _APPLE
+		// macOS only names the calling thread, which this is. Up to 63 chars.
+		char buffer[64] = {};
+		char *name = STRING_CONTENT(args->thread_name);
+		u32 length = (args->thread_name.size < 63) ? (u32)args->thread_name.size : 63;
+		for(u32 idx = 0;
+			idx < length;
+			++idx)
+		{
+			buffer[idx] = name[idx];
+		}
+		pthread_setname_np(buffer);
+#endif // _APPLE
 	}
 
 	args->user_function(args->user_data);
 
 #ifdef _WINDOWS
 	return 0;
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	return NULL;
 #endif
 }
@@ -2163,7 +2177,7 @@ class mythread_t
 	{
 #ifdef _WINDOWS
 		WaitForSingleObject(handle, INFINITE);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 		pthread_join(handle, NULL);
 #endif
 	}
@@ -2171,7 +2185,7 @@ class mythread_t
 #ifdef _WINDOWS
 	LPDWORD id = 0;
 	HANDLE handle = 0;
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	pthread_t handle = 0;
 #endif
 	string_t name;
@@ -2204,7 +2218,7 @@ start_thread(mythread_t *thread, arena_t* _arena, string_t _name, thread_functio
 	{
 		thread->id = this_id;
 	}
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	pthread_create(&thread->handle, NULL, thread_main, args);
 #endif
 }
@@ -2224,7 +2238,7 @@ end_thread(mythread_t *thread, bool b_should_join)
 		CloseHandle(thread->handle);
 		thread->handle = 0;
 	}
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	if(!b_should_join)
 	{
 		pthread_detach(thread->handle);
@@ -2248,7 +2262,7 @@ class critical_section_t
 	{
 #ifdef _WINDOWS
 		InitializeCriticalSection(&this_section);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 		pthread_mutex_init(&this_section, NULL);
 #endif
 	};
@@ -2261,7 +2275,7 @@ class critical_section_t
 	{
 #ifdef _WINDOWS
 		DeleteCriticalSection(&this_section);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 		pthread_mutex_destroy(&this_section);
 #endif
 	}
@@ -2270,7 +2284,7 @@ class critical_section_t
 	{
 #ifdef _WINDOWS
 		EnterCriticalSection(&this_section);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 		pthread_mutex_lock(&this_section);
 #endif
 	}
@@ -2280,7 +2294,7 @@ class critical_section_t
 	{
 #ifdef _WINDOWS
 		return !(TryEnterCriticalSection(&this_section) == 0);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 		return pthread_mutex_trylock(&this_section) == 0;
 #endif
 	}
@@ -2289,7 +2303,7 @@ class critical_section_t
 	{
 #ifdef _WINDOWS
 		LeaveCriticalSection(&this_section);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 		pthread_mutex_unlock(&this_section);
 #endif
 	}
@@ -2298,7 +2312,7 @@ class critical_section_t
 
 #ifdef _WINDOWS
 	CRITICAL_SECTION this_section;
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	pthread_mutex_t this_section;
 #endif
 };
@@ -2350,7 +2364,7 @@ MY_MemoryBarrier()
 {
 #ifdef _WINDOWS
 	MemoryBarrier();
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	__sync_synchronize();
 #endif
 }
@@ -2360,7 +2374,7 @@ MY_InterlockedIncrement(volatile u32* value)
 {
 #ifdef _WINDOWS
 	return (s32)InterlockedIncrement((volatile LONG*)value);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	return (s32)__sync_add_and_fetch(value, 1);
 #endif
 }
@@ -2370,7 +2384,7 @@ MY_InterlockedCompareExchange(volatile u32* dest, u32 exchange, u32 comparand)
 {
 #ifdef _WINDOWS
 	return (s32)InterlockedCompareExchange((volatile LONG*)dest, (LONG)exchange, (LONG)comparand);
-#elif defined(_LINUX)
+#elif defined(_LINUX) || defined(_APPLE)
 	return (s32)__sync_val_compare_and_swap(dest, comparand, exchange);
 #endif
 }
@@ -2542,7 +2556,7 @@ JobLoop(void *data)
 	}
 }
 
-#endif // _WINDOWS || _LINUX
+#endif // _WINDOWS || _LINUX || _APPLE
 #endif // __cplusplus
 
 
