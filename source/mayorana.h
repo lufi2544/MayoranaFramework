@@ -706,7 +706,22 @@ _push_size(arena_t *_arena, u64 _size)
     
     u8* data = _arena->data + _arena->used;
     _arena->used += _size;
-    
+
+    return data;
+}
+
+// An arena is reused (scratch, reset_arena), so what it gives back holds whatever was there before: this one clears it.
+word_t
+_push_size_zeroed(arena_t *_arena, u64 _size)
+{
+    u8 *data = (u8*)_push_size(_arena, _size);
+    for(u64 idx = 0;
+        idx < _size;
+        ++idx)
+    {
+        data[idx] = 0;
+    }
+
     return data;
 }
 
@@ -743,6 +758,9 @@ reset_arena(arena_t *arena)
 #define push_struct(arena, type) (type*)_push_size(arena, sizeof(type))
 #define push_array(arena, count, type) (type*)_push_size(arena, (count) * sizeof(type))
 #define push_size(arena, size) _push_size(arena, size)
+#define push_struct_zeroed(arena, type) (type*)_push_size_zeroed(arena, sizeof(type))
+#define push_array_zeroed(arena, count, type) (type*)_push_size_zeroed(arena, (count) * sizeof(type))
+#define push_size_zeroed(arena, size) _push_size_zeroed(arena, size)
 
 #ifdef __cplusplus
 
