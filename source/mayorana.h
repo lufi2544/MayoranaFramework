@@ -1287,7 +1287,8 @@ is_equal_cstr(const struct string_t *_str, const char* b)
 	u8 *buffer_as_data = (u8*)_str->buffer.data;		
 	for(u32 i = 0; i < c_str_size; ++i)
 	{
-		if(buffer_as_data[i] != b[i])
+		// Both as bytes: a char can have a sign, and then a letter with an accent would not be equal to itself.
+		if(buffer_as_data[i] != (u8)b[i])
 		{
 			return false;
 		}
